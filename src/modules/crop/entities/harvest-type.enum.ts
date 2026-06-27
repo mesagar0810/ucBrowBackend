@@ -1,0 +1,4 @@
+export enum HarvestType {
+  SINGLE_HARVEST = 'SINGLE_HARVEST',
+  MULTI_HARVEST = 'MULTI_HARVEST',
+}

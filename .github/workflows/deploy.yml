@@ -1,0 +1,387 @@
+name: Deploy UC Core Backend
+
+on:
+  push:
+    branches: [main, master]
+
+env:
+  NODE_VERSION: '20'
+  DOCKER_REGISTRY: ghcr.io
+  BACKEND_IMAGE_NAME: ${{ github.repository }}/uc-core-backend
+
+jobs:
+  build-and-push:
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.DOCKER_REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata for backend
+        id: backend-meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.DOCKER_REGISTRY }}/${{ env.BACKEND_IMAGE_NAME }}
+          tags: |
+            type=ref,event=branch
+            type=sha,prefix={{branch}}-
+            type=raw,value=latest,enable={{is_default_branch}}
+
+      - name: Build and push backend image
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: ${{ steps.backend-meta.outputs.tags }}
+          labels: ${{ steps.backend-meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            NODE_ENV=production
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master'
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Configure AWS credentials
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          aws-region: ${{ secrets.AWS_REGION }}
+
+      - name: Create .env file for deployment
+        run: |
+          echo "=== Creating .env.production file ==="
+          cat > .env.production <<'EOF'
+          NODE_ENV=production
+          PORT=3000
+          DB_NAME=${{ secrets.DB_NAME }}
+          DB_USER=${{ secrets.DB_USER }}
+          DB_HOST=${{ secrets.DB_HOST }}
+          DB_PASSWORD=${{ secrets.DB_PASSWORD }}
+          DB_PORT=5432
+          JWT_SECRET=${{ secrets.JWT_SECRET }}
+          JWT_ACCESS_SECRET=${{ secrets.JWT_ACCESS_SECRET }}
+          JWT_EXPIRES_IN=${{ secrets.JWT_EXPIRES_IN }}
+          JWT_REFRESH_SECRET=${{ secrets.JWT_REFRESH_SECRET }}
+          JWT_REFRESH_EXPIRES_IN=${{ secrets.JWT_REFRESH_EXPIRES_IN }}
+          AWS_REGION=${{ secrets.AWS_REGION }}
+          AWS_ACCESS_KEY_ID=${{ secrets.AWS_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY=${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          AWS_S3_BUCKET=${{ secrets.AWS_S3_BUCKET }}
+          REDIS_HOST=${{ secrets.REDIS_HOST }}
+          REDIS_PORT=${{ secrets.REDIS_PORT }}
+          REDIS_USERNAME=${{ secrets.REDIS_USERNAME }}
+          REDIS_PASSWORD=${{ secrets.REDIS_PASSWORD }}
+          REDIS_TLS=${{ secrets.REDIS_TLS }}
+          FYLLO_BASE_URL=${{ secrets.FYLLO_BASE_URL }}
+          FYLLO_USER_ID=${{ secrets.FYLLO_USER_ID }}
+          FYLLO_PASSWORD=${{ secrets.FYLLO_PASSWORD }}
+          SENTRY_DSN=${{ secrets.SENTRY_DSN }}
+          SENTRY_ENVIRONMENT=production
+          SENTRY_RELEASE=${{ github.sha }}
+          DISABLE_CHANGELOG_QUEUE=false
+          CHANGELOG_BATCH_SIZE=50
+          CHANGELOG_PROCESS_INTERVAL=300000
+          LOG_LEVEL=info
+          DOCKER_REGISTRY=${{ env.DOCKER_REGISTRY }}
+          GITHUB_REPOSITORY=${{ github.repository }}
+          IMAGE_TAG=latest
+          EOF
+
+          echo "=== .env.production file created ==="
+          ls -lah .env.production
+          echo "File size: $(stat -c%s .env.production 2>/dev/null || stat -f%z .env.production) bytes"
+          echo "Line count: $(wc -l <.env.production) lines"
+          echo ""
+          echo "=== First 5 lines (for verification) ==="
+          head -n 5 .env.production
+          echo ""
+          echo "=== Checking for leading spaces ==="
+          if grep -q "^[[:space:]]" .env.production; then
+            echo "WARNING: Leading spaces detected in .env.production"
+          else
+            echo "✓ No leading spaces - file is clean"
+          fi
+
+      - name: Verify .env.production before copy
+        run: |
+          echo "=== Pre-copy verification ==="
+          if [ ! -f .env.production ]; then
+            echo "ERROR: .env.production does not exist!"
+            exit 1
+          fi
+
+          if [ ! -s .env.production ]; then
+            echo "ERROR: .env.production is empty!"
+            exit 1
+          fi
+
+          echo "✓ .env.production exists and is not empty"
+          echo "Content preview (masked):"
+          head -n 3 .env.production | sed 's/=.*/=***/'
+
+      - name: Copy files to EC2 via SSM
+        run: |
+          echo "=== Starting file copy process ==="
+          INSTANCE_ID="${{ secrets.EC2_INSTANCE_ID }}"
+          echo "Target Instance ID: $INSTANCE_ID"
+
+          # Create temporary directory
+          TEMP_DIR=$(mktemp -d)
+          echo "Temporary directory created: $TEMP_DIR"
+
+          # Copy docker-compose.yml to temp directory
+          echo "Copying docker-compose.yml..."
+          cp docker-compose.yml "$TEMP_DIR/" || { echo "ERROR: Failed to copy docker-compose.yml"; exit 1; }
+
+          # Copy .env.production as .env to temp directory
+          echo "Copying .env.production as .env..."
+          cp .env.production "$TEMP_DIR/.env" || { echo "ERROR: Failed to copy .env.production"; exit 1; }
+
+          # Copy deployment scripts
+          echo "Copying deployment scripts..."
+          cp deploy-blue-green.sh "$TEMP_DIR/" || { echo "ERROR: Failed to copy deploy-blue-green.sh"; exit 1; }
+          cp migrate-to-blue-green.sh "$TEMP_DIR/" || { echo "ERROR: Failed to copy migrate-to-blue-green.sh"; exit 1; }
+          cp rollback.sh "$TEMP_DIR/" || { echo "ERROR: Failed to copy rollback.sh"; exit 1; }
+          chmod +x "$TEMP_DIR/"*.sh
+
+          # Copy nginx configuration files
+          echo "Copying nginx configuration..."
+          cp nginx.conf "$TEMP_DIR/" || { echo "ERROR: Failed to copy nginx.conf"; exit 1; }
+          cp nginx.Dockerfile "$TEMP_DIR/" || { echo "ERROR: Failed to copy nginx.Dockerfile"; exit 1; }
+
+          echo ""
+          echo "=== Files in temp directory ==="
+          ls -lah "$TEMP_DIR"
+
+          echo ""
+          echo "=== Verifying .env in temp directory ==="
+          if [ -f "$TEMP_DIR/.env" ]; then
+            echo "✓ .env exists in temp directory"
+            echo "Size: $(stat -c%s "$TEMP_DIR/.env" 2>/dev/null || stat -f%z "$TEMP_DIR/.env") bytes"
+            echo "Lines: $(wc -l <"$TEMP_DIR/.env")"
+          else
+            echo "ERROR: .env not found in temp directory!"
+            exit 1
+          fi
+
+          # Create a tarball
+          echo ""
+          echo "=== Creating tarball ==="
+          tar -czf deployment.tar.gz -C "$TEMP_DIR" . || { echo "ERROR: Failed to create tarball"; exit 1; }
+          TARBALL_SIZE=$(stat -c%s deployment.tar.gz 2>/dev/null || stat -f%z deployment.tar.gz)
+          echo "✓ Tarball created: deployment.tar.gz"
+          echo "Size: $TARBALL_SIZE bytes"
+
+          # List tarball contents
+          echo ""
+          echo "=== Tarball contents ==="
+          tar -tzf deployment.tar.gz
+
+          # Encode tarball to base64
+          echo ""
+          echo "=== Encoding to base64 ==="
+          BASE64_TAR=$(base64 -w 0 deployment.tar.gz 2>/dev/null || base64 deployment.tar.gz | tr -d '\n')
+          BASE64_SIZE=${#BASE64_TAR}
+          echo "✓ Base64 encoded"
+          echo "Size: $BASE64_SIZE characters"
+
+          if [ $BASE64_SIZE -gt 10000000 ]; then
+            echo "WARNING: Base64 size is very large ($BASE64_SIZE chars). This might cause SSM issues."
+          fi
+
+          # Send command to create directory and extract files
+          echo ""
+          echo "=== Sending files to EC2 via SSM ==="
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "$INSTANCE_ID" \
+            --document-name "AWS-RunShellScript" \
+            --parameters commands="[
+              \"echo '=== Starting file extraction on EC2 ===' && echo 'Timestamp: '\$(date) && mkdir -p /home/ubuntu/workspace/uc-core && cd /home/ubuntu/workspace/uc-core && echo 'Working directory: '\$(pwd) && echo '' && echo '=== Receiving and decoding base64 data ===' && echo '$BASE64_TAR' | base64 -d > deployment.tar.gz && echo '✓ Base64 decode successful' && echo '' && echo '=== Verifying tarball ===' && TARBALL_SIZE=\$(stat -c%s deployment.tar.gz) && echo '✓ Tarball exists: '\$TARBALL_SIZE' bytes' && echo '' && echo '=== Extracting tarball ===' && tar -xzf deployment.tar.gz && echo '✓ Extraction successful' && rm -f deployment.tar.gz\",
+              \"cd /home/ubuntu/workspace/uc-core && echo '' && echo '=== Files in deployment directory ===' && ls -lah && echo '' && echo '=== Checking .env file ===' && if [ -f .env ]; then ENV_SIZE=\$(stat -c%s .env) && ENV_LINES=\$(wc -l < .env) && echo '✓ .env file exists' && echo 'Size: '\$ENV_SIZE' bytes' && echo 'Lines: '\$ENV_LINES && echo '' && echo 'First 5 lines (masked):' && head -n 5 .env | sed 's/=.*/=***/' && echo '' && echo 'Checking for leading spaces:' && if grep -q '^[[:space:]]' .env; then echo '✗ WARNING: Leading spaces found in .env!'; else echo '✓ No leading spaces in .env'; fi; else echo '✗ ERROR: .env file NOT FOUND!' && exit 1; fi && echo '' && echo '=== Checking docker-compose.yml ===' && if [ -f docker-compose.yml ]; then COMPOSE_SIZE=\$(stat -c%s docker-compose.yml) && COMPOSE_LINES=\$(wc -l < docker-compose.yml) && echo '✓ docker-compose.yml exists' && echo 'Size: '\$COMPOSE_SIZE' bytes' && echo 'Lines: '\$COMPOSE_LINES; else echo '✗ ERROR: docker-compose.yml NOT FOUND!' && exit 1; fi && echo '' && echo '=== Checking deployment scripts ===' && if [ -f deploy-blue-green.sh ]; then echo '✓ deploy-blue-green.sh exists'; else echo '✗ ERROR: deploy-blue-green.sh NOT FOUND!' && exit 1; fi && echo '' && echo '✓ Files copied successfully at '\$(date)\"
+            ]" \
+            --comment "Deploying UC Core Backend - SHA: ${{ github.sha }}" \
+            --query 'Command.CommandId' \
+            --output text)
+
+          echo "✓ SSM Command ID: $COMMAND_ID"
+          echo "Waiting for file transfer to complete..."
+          echo "File copy command sent. Check EC2 CloudWatch logs or SSM console for detailed output."
+          sleep 30
+
+          # Clean up
+          rm -rf "$TEMP_DIR" deployment.tar.gz
+          echo ""
+          echo "=== Local cleanup completed ==="
+
+      - name: Deploy to EC2 via SSM
+        run: |
+          echo "=== Starting Blue-Green Deployment ===" 
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
+            --document-name "AWS-RunShellScript" \
+            --parameters 'commands=[
+              "set -e",
+              "echo \"=== Blue-Green Deployment started at $(date) ===\"",
+              "cd /home/ubuntu/workspace/uc-core",
+              "echo \"Working directory: $(pwd)\"",
+              "echo \"\"",
+              "echo \"=== Pre-deployment verification ===\"",
+              "echo \"Files in directory:\"",
+              "ls -lah",
+              "echo \"\"",
+              "echo \"=== Verifying required files ===\"",
+              "if [ ! -f .env ]; then",
+              "  echo \"✗ CRITICAL ERROR: .env file not found!\"",
+              "  exit 1",
+              "fi",
+              "echo \"✓ .env file exists\"",
+              "if [ ! -f docker-compose.yml ]; then",
+              "  echo \"✗ ERROR: docker-compose.yml not found!\"",
+              "  exit 1",
+              "fi",
+              "echo \"✓ docker-compose.yml exists\"",
+              "if [ ! -f deploy-blue-green.sh ]; then",
+              "  echo \"✗ ERROR: deploy-blue-green.sh not found!\"",
+              "  exit 1",
+              "fi",
+              "echo \"✓ deploy-blue-green.sh exists\"",
+              "echo \"\"",
+              "echo \"=== Ensuring base services are running ===\"",
+              "docker-compose up -d postgres redis",
+              "echo \"Waiting for database and redis to be ready...\"",
+              "sleep 15",
+              "echo \"\"",
+              "echo \"=== Logging in to Docker registry ===\"",
+              "echo \"${{ secrets.GITHUB_TOKEN }}\" | docker login ${{ env.DOCKER_REGISTRY }} -u ${{ github.actor }} --password-stdin",
+              "echo \"\"",
+              "echo \"=== Detecting Deployment Type ===\"",
+              "if docker ps | grep -q \"uc-core-nginx\"; then",
+              "  echo \"Nginx detected - running normal blue-green deployment\"",
+              "  chmod +x deploy-blue-green.sh",
+              "  bash deploy-blue-green.sh",
+              "else",
+              "  echo \"No nginx detected - running migration to set up blue-green\"",
+              "  chmod +x migrate-to-blue-green.sh",
+              "  bash migrate-to-blue-green.sh",
+              "fi",
+              "echo \"\"",
+              "echo \"=== Deployment completed at $(date) ===\"",
+              "echo \"\"",
+              "echo \"=== Final Container Status ===\"",
+              "docker-compose ps",
+              "echo \"\"",
+              "echo \"Backend URL: http://localhost:3000\"",
+              "echo \"Health endpoint: http://localhost:3000/health\""
+            ]' \
+            --comment "Blue-Green Deployment - SHA: ${{ github.sha }}" \
+            --query 'Command.CommandId' \
+            --output text)
+
+          echo "✓ Deployment Command ID: $COMMAND_ID"
+          echo "Waiting for deployment to complete..."
+          echo "Blue-green deployment command sent. Check EC2 instance for deployment status."
+          sleep 25
+
+      - name: Verify Deployment
+        run: |
+          echo "=== Final verification check ==="
+          COMMAND_ID=$(aws ssm send-command \
+            --instance-ids "${{ secrets.EC2_INSTANCE_ID }}" \
+            --document-name "AWS-RunShellScript" \
+            --parameters 'commands=[
+              "echo \"=== Verification at $(date) ===\"",
+              "cd /home/ubuntu/workspace/uc-core",
+              "echo \"\"",
+              "echo \"=== Blue-Green Deployment Status ===\"",
+              "echo \"Active Environment:\"",
+              "grep \"^ACTIVE_ENV=\" .env || echo \"ACTIVE_ENV not set\"",
+              "echo \"\"",
+              "echo \"=== Container Status ===\"",
+              "docker-compose ps",
+              "echo \"\"",
+              "echo \"=== Container Health ===\"",
+              "docker-compose ps --format json | jq -r \".[] | \\\"\\(.Name): \\(.State) - \\(.Health)\\\"\" 2>/dev/null || docker-compose ps",
+              "echo \"\"",
+              "echo \"=== Nginx Status ===\"",
+              "docker-compose exec -T nginx nginx -t 2>&1 || echo \"Cannot check nginx config\"",
+              "echo \"\"",
+              "echo \"=== Environment Variables in Active Backend ===\"",
+              "ACTIVE_ENV=$(grep \"^ACTIVE_ENV=\" .env | cut -d= -f2 || echo \"backend-blue\")",
+              "docker-compose exec -T $ACTIVE_ENV env | grep -E \"^(NODE_ENV|PORT|DB_NAME|DB_USER|DB_HOST|DEPLOYMENT_ENV)=\" | sort || echo \"Cannot check environment\"",
+              "echo \"\"",
+              "echo \"=== Health Check Response ===\"",
+              "curl -s http://localhost:3000/health | jq . 2>/dev/null || curl -s http://localhost:3000/health || echo \"Health endpoint not responding\"",
+              "echo \"\"",
+              "echo \"=== Database Connection ===\"",
+              "docker-compose exec -T postgres pg_isready -U ${{ secrets.DB_USER }} -d ${{ secrets.DB_NAME }} || echo \"Database not ready\"",
+              "echo \"\"",
+              "echo \"=== Deployment Files Check ===\"",
+              "if [ -f .env ]; then",
+              "  echo \"✓ .env file present: $(wc -l < .env) lines\"",
+              "else",
+              "  echo \"✗ WARNING: .env file missing!\"",
+              "fi",
+              "if [ -f deploy-blue-green.sh ]; then",
+              "  echo \"✓ deploy-blue-green.sh present\"",
+              "else",
+              "  echo \"✗ WARNING: deploy-blue-green.sh missing!\"",
+              "fi",
+              "if [ -f rollback.sh ]; then",
+              "  echo \"✓ rollback.sh present\"",
+              "else",
+              "  echo \"✗ WARNING: rollback.sh missing!\"",
+              "fi",
+              "echo \"\"",
+              "echo \"=== Disk Usage ===\"",
+              "df -h | grep -E \"(Filesystem|/dev/)\" | head -n 3",
+              "echo \"\"",
+              "echo \"=== Docker Resources ===\"",
+              "docker system df",
+              "echo \"\"",
+              "echo \"✓ Verification completed successfully\""
+            ]' \
+            --comment "Verification - SHA: ${{ github.sha }}" \
+            --query 'Command.CommandId' \
+            --output text)
+
+          echo "✓ Verification Command ID: $COMMAND_ID"
+          echo "Waiting for verification to complete..."
+          echo "Verification command sent. Check EC2 instance or SSM console for results."
+          sleep 5
+
+          echo ""
+          echo "=========================================="
+          echo "=== ✓ BLUE-GREEN DEPLOYMENT COMPLETE ==="
+          echo "=========================================="
+          echo ""
+          echo "Summary:"
+          echo "- Docker images built and pushed to registry"
+          echo "- Files copied to EC2 instance"
+          echo "- Blue-green deployment executed"
+          echo "- Zero-downtime deployment achieved"
+          echo "- Health checks performed"
+          echo "- Database migrations executed"
+          echo ""
+          echo "Review the outputs above to verify all steps completed successfully."

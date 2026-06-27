@@ -1,0 +1,20 @@
+Farm,Task Category,Crop,Plot,Assignee,Scheduled Date,Due Date,Instructions,Remarks,Priority
+Kavita,Irrigation,,,25010,2026-05-01,2026-05-10,Valid row 1,,high
+Sarai 1,Weeding,,,25011,2026-05-02,2026-05-11,Valid row 2,,medium
+Gattani,Sowing,,,23000,2026-05-03,2026-05-12,Valid row 3,,urgent
+Badi,Harvesting,,,25006,2026-05-04,2026-05-13,Valid row 4,,low
+Kavita,Irrigation,,,25010,2026-05-05,,Valid row 5 no due date,,medium
+NonExistentFarm,Irrigation,,,25010,2026-05-06,,Invalid farm,,high
+Kavita,NonExistentCategory,,,25010,2026-05-07,,Invalid category,,high
+Kavita,Irrigation,,,99999,2026-05-08,,Invalid assignee,,high
+Kavita,Irrigation,,,25010,,2026-05-20,Missing scheduled date,,high
+Kavita,Irrigation,,,25010,not-a-date,2026-05-21,Invalid scheduled date,,high
+Kavita,Irrigation,,,25010,2026-05-10,2026-05-22,Bad priority,,invalidpriority
+,,,25010,2026-05-11,,Missing farm and category,,high
+Kavita,,,25010,2026-05-12,,Missing task category,,high
+Kavita,Irrigation,,,,2026-05-13,,Missing assignee,,high
+Kavita,Irrigation,,,25010,2026-05-14,not-a-date,Invalid due date format,,high
+Kavita,Irrigation,,,25010,2026-05-15,,Valid row 6,,medium
+Sarai 1,Weeding,,,25011,2026-05-16,,Valid row 7,,low
+Kavita,Irrigation,,North Block,25010,2026-05-17,,Valid with plot,,medium
+Kavita,Irrigation,,NonExistentPlot,25010,2026-05-18,,Invalid plot,,high

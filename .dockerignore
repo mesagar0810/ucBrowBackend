@@ -1,0 +1,61 @@
+# Dependencies
+node_modules
+npm-debug.log
+yarn-error.log
+yarn-debug.log
+.pnp
+.pnp.js
+
+# Testing
+coverage
+.nyc_output
+test
+*.spec.ts
+*.e2e-spec.ts
+
+# Development
+.git
+.gitignore
+.env
+.env.local
+.env.development
+.env.test
+.env.production
+.vscode
+.idea
+*.swp
+*.swo
+*~
+.DS_Store
+
+# Build artifacts
+dist
+build
+*.tsbuildinfo
+
+# Logs
+logs
+*.log
+*.log.txt
+*.log.gz
+
+# Documentation
+documentation
+README.md
+*.md
+
+# CI/CD
+.github
+.gitlab-ci.yml
+.circleci
+
+# Misc
+.prettierrc
+.prettierignore
+.eslintrc
+eslint.config.mjs
+.editorconfig
+Dockerfile
+docker-compose*.yml
+.dockerignore
+

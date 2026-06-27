@@ -1,0 +1,9 @@
+Farm,Task Category,Crop,Plot,Assignee,Scheduled Date,Due Date,Instructions,Remarks,Priority
+Kavita,Irrigation,,,25010,2026-06-01,2026-06-10,June row 1,,high
+Sarai 1,Weeding,,,25011,2026-06-02,2026-06-11,June row 2,,medium
+Gattani,Sowing,,,23000,2026-06-03,2026-06-12,June row 3,,urgent
+Badi,Harvesting,,,25006,2026-06-04,2026-06-13,June row 4,,low
+Kavita,Irrigation,,,25010,2026-06-05,,June row 5 no due,,medium
+Kavita,Irrigation,,,25010,2026-06-06,,June row 6,,high
+Sarai 1,Weeding,,,25011,2026-06-07,,June row 7,,low
+Gattani,Sowing,,,23000,2026-06-08,,June row 8,,medium
